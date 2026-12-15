@@ -248,11 +248,26 @@ jobs:
           GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
 
       - name: Build UI, Web bundle, check syntax, and run unit tests
+        shell: bash
         run: |
+          set -euo pipefail
           npm run desktop:ui
           npm run ui:web
           npm run check
-          npm test
+          TEST_HOME="$(mktemp -d)"
+          trap 'rm -rf "$TEST_HOME"' EXIT
+          NODE_BIN_DIR="$(dirname "$(command -v node)")"
+          env \
+            HOME="$TEST_HOME" \
+            XDG_CONFIG_HOME="$TEST_HOME/.config" \
+            LOCALMCP_STATE_DIR="$TEST_HOME/.local-mcp" \
+            PATH="${NODE_BIN_DIR}:/opt/homebrew/bin:/usr/local/bin:/usr/bin:/bin:/usr/sbin:/sbin" \
+            NO_PROXY="127.0.0.1,localhost,::1" \
+            no_proxy="127.0.0.1,localhost,::1" \
+            HTTP_PROXY="" HTTPS_PROXY="" ALL_PROXY="" \
+            http_proxy="" https_proxy="" all_proxy="" \
+            CI="true" \
+            npm test
 
       - name: Build macOS arm64 DMG & ZIP
         run: npm run desktop:release-mac
@@ -301,10 +316,23 @@ jobs:
 
           APP_EXE="$(find "$APP_DIR/Contents/MacOS" -maxdepth 1 -type f -perm +111 | head -n 1)"
           test -n "$APP_EXE"
-          node scripts/verify-release-e2e.mjs \
-            --platform darwin \
-            --app-dir "$APP_DIR/Contents/Resources/app" \
-            --exe "$APP_EXE"
+          E2E_HOME="$(mktemp -d)"
+          trap 'rm -rf "$E2E_HOME"' EXIT
+          NODE_BIN_DIR="$(dirname "$(command -v node)")"
+          env \
+            HOME="$E2E_HOME" \
+            XDG_CONFIG_HOME="$E2E_HOME/.config" \
+            LOCALMCP_STATE_DIR="$E2E_HOME/.local-mcp" \
+            PATH="${NODE_BIN_DIR}:/opt/homebrew/bin:/usr/local/bin:/usr/bin:/bin:/usr/sbin:/sbin" \
+            NO_PROXY="127.0.0.1,localhost,::1" \
+            no_proxy="127.0.0.1,localhost,::1" \
+            HTTP_PROXY="" HTTPS_PROXY="" ALL_PROXY="" \
+            http_proxy="" https_proxy="" all_proxy="" \
+            CI="true" \
+            node scripts/verify-release-e2e.mjs \
+              --platform darwin \
+              --app-dir "$APP_DIR/Contents/Resources/app" \
+              --exe "$APP_EXE"
 
           mkdir -p release-out
           cp "$DMG_PATH" "$ZIP_PATH" release-out/
