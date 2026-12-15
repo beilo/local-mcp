@@ -223,13 +223,18 @@ jobs:
 
   build-macos:
     needs: [preflight]
-    if: ${{ !(github.event_name == 'workflow_dispatch' && inputs.aliases_only == true) }}
+    if: ${{ github.repository == 'ssesweb/local-mcp' && github.event_name != 'pull_request' && github.event_name != 'pull_request_target' && !(github.event_name == 'workflow_dispatch' && inputs.aliases_only == true) }}
     name: Build & E2E-Verify macOS arm64 (DMG & ZIP)
-    runs-on: macos-15
+    runs-on: [self-hosted, macOS, ARM64, localmcp-mac]
     timeout-minutes: 35
     steps:
       - name: Checkout repository
         uses: actions/checkout@v4
+        with:
+          clean: true
+
+      - name: Clean stale build artifacts on self-hosted runner
+        run: rm -rf dist-release release-out publish-assets
 
       - name: Setup Node.js
         uses: actions/setup-node@v4
