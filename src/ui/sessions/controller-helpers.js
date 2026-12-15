@@ -27,11 +27,8 @@ import { loadOpenClawSessionDetail } from "./openclaw.js";
 import { loadOpenCodeSessionDetail } from "./opencode.js";
 import { loadZCodeSessionDetail } from "./zcode.js";
 
-export function isFallbackSessionTitle(title) {
-  const s = String(title || "").trim();
-  if (!s) return true;
-  return /^(?:会话\s+[0-9a-f]{6,}|(?:Codex|Claude)\s+[0-9a-z_-]{6,})$/i.test(s) || /\s·\s*[0-9a-f]{8}$/i.test(s);
-}
+import { isFallbackSessionTitle } from "../ui-db.js";
+export { isFallbackSessionTitle };
 
 export function sanitizeTaskTimelineOutput(rawText) {
   const text = String(rawText || "");

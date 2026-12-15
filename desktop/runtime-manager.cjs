@@ -1028,8 +1028,14 @@ class RuntimeManager extends EventEmitter {
         error: this.updateInfo.error || "",
         justUpdated: this.updateInfo.justUpdated || existing.justUpdated || null,
       };
+      const serialized = JSON.stringify(payload, null, 2) + "\n";
+      try {
+        if (fs.existsSync(this.updateCachePath) && fs.readFileSync(this.updateCachePath, "utf8") === serialized) {
+          return;
+        }
+      } catch {}
       const tmp = `${this.updateCachePath}.${process.pid}.${crypto.randomBytes(4).toString("hex")}.tmp`;
-      fs.writeFileSync(tmp, JSON.stringify(payload, null, 2) + "\n", "utf8");
+      fs.writeFileSync(tmp, serialized, "utf8");
       fs.renameSync(tmp, this.updateCachePath);
     } catch {}
   }
@@ -3963,6 +3969,9 @@ class RuntimeManager extends EventEmitter {
     try {
       if (fs.existsSync(this.settingsPath)) {
         const prev = fs.readFileSync(this.settingsPath, "utf8");
+        if (prev === serialized) {
+          return;
+        }
         JSON.parse(prev);
         fs.writeFileSync(bakPath, prev, "utf8");
       }

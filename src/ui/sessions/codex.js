@@ -484,6 +484,13 @@ export function scanCodexSessions(homeDir, detailTargetId = "") {
         existing.updatedAt = new Date(f.mtimeMs).toISOString();
       }
       if (!existing.rolloutPath) existing.rolloutPath = f.full;
+      if (!existing.sourcePath) existing.sourcePath = f.full;
+      if (f.mtimeMs > 0 && (!existing.sourceMtimeMs || f.mtimeMs > existing.sourceMtimeMs)) {
+        existing.sourceMtimeMs = f.mtimeMs;
+      }
+      if (f.size > 0 && !existing.sourceSize) {
+        existing.sourceSize = f.size;
+      }
     }
   }
 

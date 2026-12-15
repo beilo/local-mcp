@@ -5,6 +5,39 @@ import { isPlaceholderModelName } from "./copy.js";
 
 const DAY_MS = 86_400_000;
 const SCHEMA_VERSION = 1;
+const DEFAULT_WAL_SIZE_LIMIT_BYTES = 8 * 1024 * 1024;
+
+export function isFallbackSessionTitle(title) {
+  const s = String(title || "").trim();
+  if (!s) return true;
+  if (/^(?:会话|Session)\s+[0-9a-z_-]{6,}$/i.test(s)) return true;
+  if (/^(?:Codex|Claude|DSH|ZCode|OpenCode|WorkBuddy|Gemini|Cursor)\s+(?=[0-9a-z_-]*\d)[0-9a-z_-]{6,}$/i.test(s)) {
+    return true;
+  }
+  if (/\s·\s*(?=[0-9a-z_-]*\d)[0-9a-z_-]{6,}$/i.test(s) || /\s·\s*[0-9a-f]{6,}$/i.test(s)) {
+    return true;
+  }
+  return false;
+}
+
+function fastContentDigest(parts) {
+  let h1 = 0x811c9dc5;
+  let h2 = 0x01000193;
+  let totalLen = 0;
+  for (const part of parts) {
+    const str = String(part ?? "");
+    totalLen += str.length;
+    for (let i = 0; i < str.length; i += 1) {
+      const ch = str.charCodeAt(i);
+      h1 ^= ch;
+      h1 = Math.imul(h1, 0x01000193) >>> 0;
+      h2 = (h2 + ch + (h2 << 5)) >>> 0;
+    }
+    h1 ^= 0xff;
+    h1 = Math.imul(h1, 0x01000193) >>> 0;
+  }
+  return `${totalLen}:${h1.toString(36)}:${h2.toString(36)}`;
+}
 
 let cachedSqliteModule;
 function getSqliteSync() {
@@ -121,6 +154,8 @@ export function openUiDb(dbPath) {
     PRAGMA temp_store = MEMORY;
     PRAGMA busy_timeout = 3000;
     PRAGMA cache_size = -16384;
+    PRAGMA wal_autocheckpoint = 1000;
+    PRAGMA journal_size_limit = ${DEFAULT_WAL_SIZE_LIMIT_BYTES};
   `);
 
   db.exec(`
@@ -218,6 +253,15 @@ export function openUiDb(dbPath) {
   }
 
   let closed = false;
+  let dirtySinceCheckpoint = false;
+  let upsertTransactions = 0;
+  let upsertRows = 0;
+  let turnTransactions = 0;
+  let deleteTransactions = 0;
+  const rowWriteFpCache = new Map();
+  const rowFtsFpCache = new Map();
+  const turnsFpCache = new Map();
+  let sourceFingerprintsCache = null;
 
   const stmtCount = db.prepare("SELECT COUNT(*) AS cnt FROM sessions");
   const stmtAllRows = db.prepare("SELECT * FROM sessions ORDER BY mtime_ms DESC, id ASC");
@@ -241,8 +285,8 @@ export function openUiDb(dbPath) {
       project_key = CASE WHEN excluded.project_key != '' THEN excluded.project_key ELSE sessions.project_key END,
       project_path = CASE WHEN excluded.project_path != '' THEN excluded.project_path ELSE sessions.project_path END,
       project_name = CASE WHEN excluded.project_name != '' THEN excluded.project_name ELSE sessions.project_name END,
-      worktree_name = excluded.worktree_name,
-      is_worktree = excluded.is_worktree,
+      worktree_name = CASE WHEN excluded.worktree_name != '' THEN excluded.worktree_name ELSE sessions.worktree_name END,
+      is_worktree = CASE WHEN excluded.cwd != '' THEN excluded.is_worktree ELSE sessions.is_worktree END,
       branch = CASE WHEN excluded.branch != '' THEN excluded.branch ELSE sessions.branch END,
       status = excluded.status,
       updated_at = excluded.updated_at,
@@ -317,77 +361,234 @@ export function openUiDb(dbPath) {
     return JSON.stringify(clean);
   }
 
+  function buildRowFingerprintFromDbRow(r) {
+    if (!r) return null;
+    const ftsSig = fastContentDigest([
+      r.title || "",
+      r.preview || "",
+      r.cwd || "",
+      r.project_name || "",
+      r.worktree_name || "",
+      r.engine || "",
+    ]);
+    const rowSig = fastContentDigest([
+      r.session_id || "",
+      r.engine || "",
+      r.title || "",
+      r.preview || "",
+      r.cwd || "",
+      r.project_key || "",
+      r.project_path || "",
+      r.project_name || "",
+      r.worktree_name || "",
+      Number(r.is_worktree) ? 1 : 0,
+      r.branch || "",
+      r.status || "ready",
+      r.updated_at || "",
+      r.created_at || "",
+      Number(r.mtime_ms) || 0,
+      r.source_path || "",
+      Number(r.source_mtime_ms) || 0,
+      Number(r.source_size) || 0,
+      r.usage_json || "",
+      r.meta_json || "",
+    ]);
+    return { rowSig, ftsSig };
+  }
+
+  function buildNormalizedSessionParams(s, prevRow = null) {
+    const sourcePath = String(s.sourcePath || s.rolloutPath || s._dshMeta?.zstdFile || "");
+    const sourceMtimeMs = Number(s.sourceMtimeMs ?? s.mtimeMs) || 0;
+    const rawSourceSize = Number(s.sourceSize ?? s._dshMeta?.size) || 0;
+    const rawTitle = String(s.title || "");
+    const prevTitle = String(prevRow?.title || "");
+    const title =
+      prevTitle && (!rawTitle || (isFallbackSessionTitle(rawTitle) && !isFallbackSessionTitle(prevTitle)))
+        ? prevTitle
+        : rawTitle || prevTitle;
+    const preview = String(s.preview || "") || String(prevRow?.preview || "");
+    const rawCwd = String(s.cwd || "");
+    const cwd = rawCwd || String(prevRow?.cwd || "");
+    const projectKey = rawCwd ? String(s.projectKey || "") : String(s.projectKey || prevRow?.project_key || "");
+    const projectPath = rawCwd ? String(s.projectPath || "") : String(s.projectPath || prevRow?.project_path || "");
+    const projectName = rawCwd ? String(s.projectName || "") : String(s.projectName || prevRow?.project_name || "");
+    const worktreeName = rawCwd ? String(s.worktreeName || "") : String(s.worktreeName || prevRow?.worktree_name || "");
+    const isWorktree = rawCwd ? (s.isWorktree ? 1 : 0) : (s.isWorktree || prevRow?.is_worktree ? 1 : 0);
+    const branch = String(s.gitBranch || s.branch || "") || String(prevRow?.branch || "");
+    const sameSourceAsPrev =
+      Boolean(prevRow) &&
+      Math.abs(sourceMtimeMs - (Number(prevRow.source_mtime_ms) || 0)) <= 0.5 &&
+      (rawSourceSize === 0 || Number(prevRow.source_size) === 0 || rawSourceSize === Number(prevRow.source_size));
+    const engine = String(s.engine || "");
+    const mtimeMs = Number(s.mtimeMs) || Date.parse(s.updatedAt || 0) || 0;
+    const effectiveSourcePath = sourcePath || String(prevRow?.source_path || "");
+    const effectiveSourceMtimeMs = sourceMtimeMs > 0 ? sourceMtimeMs : Number(prevRow?.source_mtime_ms) || 0;
+    const effectiveSourceSize = rawSourceSize > 0 ? rawSourceSize : Number(prevRow?.source_size) || 0;
+    const usageJson = s.usage ? JSON.stringify(s.usage) : String(prevRow?.usage_json || "");
+    const createdAt = String(s.createdAt || "") || String(prevRow?.created_at || "");
+    const updatedAt = String(s.updatedAt || (mtimeMs ? new Date(mtimeMs).toISOString() : ""));
+    const status = String(s.status || "ready");
+    const prevMeta = sameSourceAsPrev && prevRow ? safeJsonParse(prevRow.meta_json, null) : null;
+    const metaJson = packMetaJson(
+      prevMeta
+        ? {
+            ...prevMeta,
+            ...s,
+            collabSummary: s.collabSummary || prevMeta.collabSummary,
+            inboundCollabHint: s.inboundCollabHint || prevMeta.inboundCollabHint,
+            outboundCollabHints:
+              Array.isArray(s.outboundCollabHints) && s.outboundCollabHints.length > 0
+                ? s.outboundCollabHints
+                : prevMeta.outboundCollabHints,
+            rolloutPath: s.rolloutPath || prevMeta.rolloutPath,
+            _dshMeta: s._dshMeta || prevMeta._dshMeta,
+            _logTerminalDone: s._logTerminalDone || prevMeta._logTerminalDone,
+          }
+        : s
+    );
+
+    const params = {
+      id: s.id,
+      session_id: String(s.sessionId || s.id),
+      engine,
+      title,
+      preview,
+      cwd,
+      project_key: projectKey,
+      project_path: projectPath,
+      project_name: projectName,
+      worktree_name: worktreeName,
+      is_worktree: isWorktree,
+      branch,
+      status,
+      updated_at: updatedAt,
+      created_at: createdAt,
+      mtime_ms: mtimeMs,
+      source_path: effectiveSourcePath,
+      source_mtime_ms: effectiveSourceMtimeMs,
+      source_size: effectiveSourceSize,
+      usage_json: usageJson,
+      meta_json: metaJson,
+    };
+    const sigs = buildRowFingerprintFromDbRow(params);
+    return { params, ...sigs };
+  }
+
+  function updateCachedFingerprintEntry(params) {
+    if (!sourceFingerprintsCache) return;
+    sourceFingerprintsCache.set(params.id, {
+      sourcePath: params.source_path,
+      sourceMtimeMs: Number(params.source_mtime_ms) || 0,
+      sourceSize: Number(params.source_size) || 0,
+      mtimeMs: Number(params.mtime_ms) || 0,
+      status: params.status || "ready",
+      title: params.title || "",
+      preview: params.preview || "",
+      projectKey: params.project_key || "",
+      cwd: params.cwd || "",
+    });
+  }
+
   function upsertSessions(sessionsList, { pruneIds = false } = {}) {
     if (closed) return 0;
     const items = Array.isArray(sessionsList) ? sessionsList : [];
     const now = Date.now();
     const keepIds = new Set();
+    const pendingWrites = [];
+
+    for (const s of items) {
+      if (!s?.id) continue;
+      keepIds.add(s.id);
+      let cachedRowSig = rowWriteFpCache.get(s.id);
+      let prevRow = null;
+      if (!cachedRowSig) {
+        prevRow = stmtGetRow.get(s.id) || null;
+        if (prevRow) {
+          const prevSigs = buildRowFingerprintFromDbRow(prevRow);
+          rowWriteFpCache.set(s.id, prevSigs.rowSig);
+          rowFtsFpCache.set(s.id, prevSigs.ftsSig);
+          cachedRowSig = prevSigs.rowSig;
+        }
+      }
+      const built = buildNormalizedSessionParams(s, prevRow);
+      if (cachedRowSig && cachedRowSig === built.rowSig) {
+        continue;
+      }
+      if (!prevRow && cachedRowSig) {
+        prevRow = stmtGetRow.get(s.id) || null;
+        if (prevRow) {
+          const rebuilt = buildNormalizedSessionParams(s, prevRow);
+          if (cachedRowSig === rebuilt.rowSig) {
+            continue;
+          }
+          pendingWrites.push(rebuilt);
+          continue;
+        }
+      }
+      pendingWrites.push(built);
+    }
+
+    let pruneRows = [];
+    if (pruneIds) {
+      const existingRows = db.prepare("SELECT id FROM sessions").all();
+      pruneRows = existingRows.filter((r) => !keepIds.has(r.id));
+    }
+
+    if (pendingWrites.length === 0 && pruneRows.length === 0) {
+      return 0;
+    }
 
     db.exec("BEGIN IMMEDIATE");
     try {
-      for (const s of items) {
-        if (!s?.id) continue;
-        keepIds.add(s.id);
-        const sourcePath = String(s.sourcePath || s.rolloutPath || s._dshMeta?.zstdFile || "");
-        const sourceMtimeMs = Number(s.sourceMtimeMs ?? s.mtimeMs) || 0;
-        const sourceSize = Number(s.sourceSize ?? s._dshMeta?.size) || 0;
-        const title = String(s.title || "");
-        const preview = String(s.preview || "");
-        const cwd = String(s.cwd || "");
-        const projectName = String(s.projectName || "");
-        const worktreeName = String(s.worktreeName || "");
-        const engine = String(s.engine || "");
-        const mtimeMs = Number(s.mtimeMs) || Date.parse(s.updatedAt || 0) || 0;
-
+      for (const item of pendingWrites) {
+        const { params, rowSig, ftsSig } = item;
         stmtUpsertSession.run({
-          id: s.id,
-          session_id: String(s.sessionId || s.id),
-          engine,
-          title,
-          preview,
-          cwd,
-          project_key: String(s.projectKey || ""),
-          project_path: String(s.projectPath || ""),
-          project_name: projectName,
-          worktree_name: worktreeName,
-          is_worktree: s.isWorktree ? 1 : 0,
-          branch: String(s.gitBranch || s.branch || ""),
-          status: String(s.status || "ready"),
-          updated_at: String(s.updatedAt || (mtimeMs ? new Date(mtimeMs).toISOString() : "")),
-          created_at: String(s.createdAt || ""),
-          mtime_ms: mtimeMs,
-          source_path: sourcePath,
-          source_mtime_ms: sourceMtimeMs,
-          source_size: sourceSize,
-          usage_json: s.usage ? JSON.stringify(s.usage) : "",
-          meta_json: packMetaJson(s),
+          ...params,
           indexed_at: now,
         });
+        rowWriteFpCache.set(params.id, rowSig);
+        updateCachedFingerprintEntry(params);
 
         if (stmtDeleteFtsById && stmtInsertFts) {
-          stmtDeleteFtsById.run(s.id);
-          stmtInsertFts.run(s.id, title, preview, cwd, projectName, worktreeName, engine);
-        }
-      }
-
-      if (pruneIds) {
-        const existingRows = db.prepare("SELECT id FROM sessions").all();
-        const delSession = db.prepare("DELETE FROM sessions WHERE id = ?");
-        for (const r of existingRows) {
-          if (!keepIds.has(r.id)) {
-            delSession.run(r.id);
-            stmtDeleteFtsById?.run(r.id);
-            stmtDeleteTurnsById.run(r.id);
+          const prevFtsSig = rowFtsFpCache.get(params.id);
+          if (prevFtsSig !== ftsSig) {
+            stmtDeleteFtsById.run(params.id);
+            stmtInsertFts.run(
+              params.id,
+              params.title,
+              params.preview,
+              params.cwd,
+              params.project_name,
+              params.worktree_name,
+              params.engine
+            );
+            rowFtsFpCache.set(params.id, ftsSig);
           }
         }
       }
 
+      if (pruneRows.length > 0) {
+        const delSession = db.prepare("DELETE FROM sessions WHERE id = ?");
+        for (const r of pruneRows) {
+          delSession.run(r.id);
+          stmtDeleteFtsById?.run(r.id);
+          stmtDeleteTurnsById.run(r.id);
+          rowWriteFpCache.delete(r.id);
+          rowFtsFpCache.delete(r.id);
+          turnsFpCache.delete(r.id);
+          sourceFingerprintsCache?.delete(r.id);
+        }
+      }
+
       db.exec("COMMIT");
+      dirtySinceCheckpoint = true;
+      upsertTransactions += 1;
+      upsertRows += pendingWrites.length;
     } catch (err) {
       try { db.exec("ROLLBACK"); } catch {}
       throw err;
     }
-    return items.length;
+    return pendingWrites.length;
   }
 
   function deleteSessions(ids) {
@@ -403,8 +604,16 @@ export function openUiDb(dbPath) {
         deleted += Number(res?.changes || 0);
         stmtDeleteFtsById?.run(id);
         stmtDeleteTurnsById.run(id);
+        rowWriteFpCache.delete(id);
+        rowFtsFpCache.delete(id);
+        turnsFpCache.delete(id);
+        sourceFingerprintsCache?.delete(id);
       }
       db.exec("COMMIT");
+      if (deleted > 0) {
+        dirtySinceCheckpoint = true;
+        deleteTransactions += 1;
+      }
     } catch (err) {
       try { db.exec("ROLLBACK"); } catch {}
       throw err;
@@ -430,16 +639,30 @@ export function openUiDb(dbPath) {
 
   function getSourceFingerprints() {
     if (closed) return new Map();
+    if (sourceFingerprintsCache) {
+      return sourceFingerprintsCache;
+    }
     const map = new Map();
-    const rows = db.prepare("SELECT id, source_path, source_mtime_ms, source_size, mtime_ms FROM sessions").all();
+    const rows = db.prepare("SELECT * FROM sessions").all();
     for (const r of rows) {
+      const sigs = buildRowFingerprintFromDbRow(r);
+      if (sigs) {
+        rowWriteFpCache.set(r.id, sigs.rowSig);
+        rowFtsFpCache.set(r.id, sigs.ftsSig);
+      }
       map.set(r.id, {
         sourcePath: r.source_path,
         sourceMtimeMs: Number(r.source_mtime_ms) || 0,
         sourceSize: Number(r.source_size) || 0,
         mtimeMs: Number(r.mtime_ms) || 0,
+        status: r.status || "ready",
+        title: r.title || "",
+        preview: r.preview || "",
+        projectKey: r.project_key || "",
+        cwd: r.cwd || "",
       });
     }
+    sourceFingerprintsCache = map;
     return map;
   }
 
@@ -467,13 +690,96 @@ export function openUiDb(dbPath) {
       title = "",
       preview = "",
       status = "",
+      syncSourceFingerprint = false,
     } = {}
   ) {
-    if (closed || !id) return;
+    if (closed || !id) return false;
+    const serializedTurns = new Array(turns.length);
+    const digestParts = [];
+    for (let i = 0; i < turns.length; i += 1) {
+      const seq = i + 1;
+      const turn = { ...turns[i], seq };
+      const jsonStr = JSON.stringify(turn);
+      serializedTurns[i] = { seq, jsonStr, timeMs: turn.time ? Date.parse(turn.time) || 0 : 0, kind: String(turn.kind || "") };
+      digestParts.push(jsonStr);
+    }
+    const turnsDigest = fastContentDigest(digestParts);
+    const normMtime = Number(sourceMtimeMs) || 0;
+    const normSize = Number(sourceSize) || 0;
+    const normParserVer = Number(parserVer) || 1;
+    const usageJsonStr = usage ? JSON.stringify(usage) : "";
+    const metaSig = fastContentDigest([String(title || ""), String(preview || ""), String(status || ""), usageJsonStr]);
+
+    const cachedTurns = turnsFpCache.get(id);
+    if (
+      cachedTurns &&
+      cachedTurns.turnsDigest === turnsDigest &&
+      cachedTurns.metaSig === metaSig &&
+      cachedTurns.parserVer === normParserVer &&
+      Math.abs(cachedTurns.sourceMtimeMs - normMtime) <= 0.5 &&
+      cachedTurns.sourceSize === normSize
+    ) {
+      return false;
+    }
+
+    const existingRow = stmtGetRow.get(id) || null;
+    if (existingRow) {
+      const metaUnchanged =
+        (!title || String(title) === String(existingRow.title || "")) &&
+        (!preview || String(preview) === String(existingRow.preview || "")) &&
+        (!status || String(status) === String(existingRow.status || "")) &&
+        (!usageJsonStr || usageJsonStr === String(existingRow.usage_json || ""));
+      if (
+        existingRow.turns_populated &&
+        Number(existingRow.turns_parser_ver) === normParserVer &&
+        Math.abs(Number(existingRow.turns_mtime_ms) - normMtime) <= 0.5 &&
+        Number(existingRow.turns_size) === normSize &&
+        Number(existingRow.total_turns) === serializedTurns.length &&
+        metaUnchanged &&
+        (!cachedTurns || cachedTurns.turnsDigest === turnsDigest)
+      ) {
+        if (!cachedTurns) {
+          const existingTurns = db.prepare("SELECT turn_json FROM session_turns WHERE session_id = ? ORDER BY seq ASC").all(id);
+          const dbDigest = fastContentDigest(existingTurns.map((r) => r.turn_json));
+          if (dbDigest === turnsDigest) {
+            turnsFpCache.set(id, {
+              turnsDigest,
+              metaSig,
+              sourceMtimeMs: normMtime,
+              sourceSize: normSize,
+              parserVer: normParserVer,
+            });
+            return false;
+          }
+        } else {
+          turnsFpCache.set(id, {
+            turnsDigest,
+            metaSig,
+            sourceMtimeMs: normMtime,
+            sourceSize: normSize,
+            parserVer: normParserVer,
+          });
+          return false;
+        }
+      }
+    }
+
+    let turnsContentChanged = true;
+    if (existingRow && existingRow.turns_populated && Number(existingRow.total_turns) === serializedTurns.length) {
+      if (cachedTurns && cachedTurns.turnsDigest === turnsDigest) {
+        turnsContentChanged = false;
+      } else {
+        const existingTurns = db.prepare("SELECT turn_json FROM session_turns WHERE session_id = ? ORDER BY seq ASC").all(id);
+        if (fastContentDigest(existingTurns.map((r) => r.turn_json)) === turnsDigest) {
+          turnsContentChanged = false;
+        }
+      }
+    }
+
     const now = Date.now();
     db.exec("BEGIN IMMEDIATE");
     try {
-      if (sessionObj && !stmtGetRow.get(id)) {
+      if (sessionObj && !existingRow) {
         const s = sessionObj;
         stmtUpsertSession.run({
           id,
@@ -493,36 +799,74 @@ export function openUiDb(dbPath) {
           created_at: String(s.createdAt || ""),
           mtime_ms: Number(s.mtimeMs) || Date.parse(s.updatedAt || 0) || 0,
           source_path: String(s.sourcePath || s.rolloutPath || ""),
-          source_mtime_ms: Number(sourceMtimeMs) || 0,
-          source_size: Number(sourceSize) || 0,
-          usage_json: usage ? JSON.stringify(usage) : s.usage ? JSON.stringify(s.usage) : "",
+          source_mtime_ms: normMtime,
+          source_size: normSize,
+          usage_json: usageJsonStr || (s.usage ? JSON.stringify(s.usage) : ""),
           meta_json: packMetaJson(s),
           indexed_at: now,
         });
       }
 
-      stmtDeleteTurnsById.run(id);
-      for (let i = 0; i < turns.length; i += 1) {
-        const seq = i + 1;
-        const turn = { ...turns[i], seq };
-        const timeMs = turn.time ? Date.parse(turn.time) || 0 : 0;
-        stmtInsertTurn.run(id, seq, String(turn.kind || ""), JSON.stringify(turn), timeMs);
+      if (turnsContentChanged) {
+        stmtDeleteTurnsById.run(id);
+        for (const item of serializedTurns) {
+          stmtInsertTurn.run(id, item.seq, item.kind, item.jsonStr, item.timeMs);
+        }
       }
 
       stmtUpdateTurnMeta.run({
         id,
-        total_turns: turns.length,
-        turns_mtime_ms: Number(sourceMtimeMs) || 0,
-        turns_size: Number(sourceSize) || 0,
-        turns_parser_ver: Number(parserVer) || 1,
+        total_turns: serializedTurns.length,
+        turns_mtime_ms: normMtime,
+        turns_size: normSize,
+        turns_parser_ver: normParserVer,
         title: String(title || ""),
         preview: String(preview || ""),
         status: String(status || ""),
-        usage_json: usage ? JSON.stringify(usage) : "",
+        usage_json: usageJsonStr,
         indexed_at: now,
       });
 
+      if (syncSourceFingerprint && normMtime > 0) {
+        db.prepare(
+          "UPDATE sessions SET source_mtime_ms = ?, source_size = CASE WHEN ? > 0 THEN ? ELSE source_size END WHERE id = ?"
+        ).run(normMtime, normSize, normSize, id);
+      }
+
+      const updatedRow = stmtGetRow.get(id);
+      if (updatedRow) {
+        const updatedSigs = buildRowFingerprintFromDbRow(updatedRow);
+        if (updatedSigs) {
+          rowWriteFpCache.set(id, updatedSigs.rowSig);
+          if (stmtDeleteFtsById && stmtInsertFts && rowFtsFpCache.get(id) !== updatedSigs.ftsSig) {
+            stmtDeleteFtsById.run(id);
+            stmtInsertFts.run(
+              id,
+              String(updatedRow.title || ""),
+              String(updatedRow.preview || ""),
+              String(updatedRow.cwd || ""),
+              String(updatedRow.project_name || ""),
+              String(updatedRow.worktree_name || ""),
+              String(updatedRow.engine || "")
+            );
+            rowFtsFpCache.set(id, updatedSigs.ftsSig);
+          }
+        }
+        updateCachedFingerprintEntry(updatedRow);
+      }
+
+      turnsFpCache.set(id, {
+        turnsDigest,
+        metaSig,
+        sourceMtimeMs: normMtime,
+        sourceSize: normSize,
+        parserVer: normParserVer,
+      });
+
       db.exec("COMMIT");
+      dirtySinceCheckpoint = true;
+      turnTransactions += 1;
+      return true;
     } catch (err) {
       try { db.exec("ROLLBACK"); } catch {}
       throw err;
@@ -869,9 +1213,87 @@ export function openUiDb(dbPath) {
     return out;
   }
 
+  function checkpoint({ mode = "PASSIVE", onlyIfDirty = true } = {}) {
+    if (closed || dbPath === ":memory:") return false;
+    if (onlyIfDirty && !dirtySinceCheckpoint) return false;
+    const cleanMode = mode === "TRUNCATE" || mode === "RESTART" || mode === "FULL" ? mode : "PASSIVE";
+    try {
+      db.exec(`PRAGMA wal_checkpoint(${cleanMode});`);
+      dirtySinceCheckpoint = false;
+      return true;
+    } catch {
+      return false;
+    }
+  }
+
+  function pruneCache({
+    maxStepDetailSessions = 300,
+    maxStepDetailAgeMs = 14 * DAY_MS,
+    nowMs = Date.now(),
+  } = {}) {
+    if (closed) return { prunedOrphans: 0, prunedSteps: 0 };
+    let prunedOrphans = 0;
+    let prunedSteps = 0;
+    try {
+      const orphanTurns = db
+        .prepare("DELETE FROM session_turns WHERE session_id NOT IN (SELECT id FROM sessions)")
+        .run();
+      prunedOrphans += Number(orphanTurns?.changes || 0);
+      if (ftsMode !== "none") {
+        const orphanFts = db
+          .prepare("DELETE FROM sessions_fts WHERE id NOT IN (SELECT id FROM sessions)")
+          .run();
+        prunedOrphans += Number(orphanFts?.changes || 0);
+      }
+      const hasStepTable = db
+        .prepare("SELECT 1 AS ok FROM sqlite_master WHERE type='table' AND name='step_details'")
+        .get();
+      if (hasStepTable?.ok) {
+        const cutoff = nowMs - Math.max(DAY_MS, Number(maxStepDetailAgeMs) || 14 * DAY_MS);
+        const delOldSteps = db
+          .prepare("DELETE FROM step_details WHERE updated_at > 0 AND updated_at < ?")
+          .run(cutoff);
+        prunedSteps += Number(delOldSteps?.changes || 0);
+        const keepCap = Math.max(20, Number(maxStepDetailSessions) || 300);
+        const delExcessSteps = db
+          .prepare(
+            `DELETE FROM step_details WHERE session_id NOT IN (
+               SELECT session_id FROM step_details GROUP BY session_id ORDER BY MAX(updated_at) DESC LIMIT ?
+             )`
+          )
+          .run(keepCap);
+        prunedSteps += Number(delExcessSteps?.changes || 0);
+      }
+      if (prunedOrphans > 0 || prunedSteps > 0) {
+        dirtySinceCheckpoint = true;
+      }
+    } catch {}
+    return { prunedOrphans, prunedSteps };
+  }
+
+  function getWriteStats() {
+    return {
+      upsertTransactions,
+      upsertRows,
+      turnTransactions,
+      deleteTransactions,
+      totalWriteTransactions: upsertTransactions + turnTransactions + deleteTransactions,
+    };
+  }
+
   function close() {
     if (closed) return;
+    if (dbPath !== ":memory:" && dirtySinceCheckpoint) {
+      try {
+        db.exec("PRAGMA wal_checkpoint(TRUNCATE);");
+        dirtySinceCheckpoint = false;
+      } catch {}
+    }
     closed = true;
+    rowWriteFpCache.clear();
+    rowFtsFpCache.clear();
+    turnsFpCache.clear();
+    sourceFingerprintsCache = null;
     try {
       db.close();
     } catch {}
@@ -891,6 +1313,9 @@ export function openUiDb(dbPath) {
     getSessionTurnsPage,
     querySessions,
     getEngineUsageSummary,
+    checkpoint,
+    pruneCache,
+    getWriteStats,
     close,
   };
 }

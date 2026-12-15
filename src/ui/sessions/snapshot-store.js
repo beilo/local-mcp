@@ -46,6 +46,8 @@ export function createSnapshotStore({
   let projectsCache = null;
   let bgSyncTimer = null;
   let bgSyncRunning = false;
+  let lastWalMaintenanceAt = 0;
+  const WAL_CHECKPOINT_INTERVAL_MS = 10 * 60_000;
 
   function invalidateSnapshot({ includeProjects = false } = {}) {
     snapshotCache = null;
@@ -302,24 +304,76 @@ export function createSnapshotStore({
     const collabCtx = applyCollabSummariesToList(sortedList, registered);
     const projectsRaw = getCachedProjects(sortedList, { force: forceProjects });
     if (uiDb) {
-      const annotated = annotateSessionsWithProjects(sortedList, projectsRaw);
       const prevFingerprints = uiDb.getSourceFingerprints();
-      let changed = prevFingerprints.size !== annotated.length;
-      if (!changed) {
-        for (const s of annotated) {
-          const prev = prevFingerprints.get(s.id);
-          if (
-            !prev ||
-            Math.abs((Number(s.sourceMtimeMs ?? s.mtimeMs) || 0) - prev.sourceMtimeMs) > 0.5 ||
-            (Number(s.sourceSize ?? s._dshMeta?.size) || 0) !== prev.sourceSize ||
-            Math.abs((Number(s.mtimeMs) || 0) - prev.mtimeMs) > 0.5
-          ) {
-            changed = true;
-            break;
-          }
+      for (const s of sortedList) {
+        if (!s?.id) continue;
+        const prev = prevFingerprints.get(s.id);
+        if (!prev) continue;
+        const curSourceMtime = Number(s.sourceMtimeMs ?? s.mtimeMs) || 0;
+        const curSourceSize = Number(s.sourceSize ?? s._dshMeta?.size) || 0;
+        const sameSource =
+          Math.abs(curSourceMtime - prev.sourceMtimeMs) <= 0.5 &&
+          (curSourceSize === 0 || prev.sourceSize === 0 || curSourceSize === prev.sourceSize);
+        if (!sameSource) continue;
+        if ((!s.title || isFallbackSessionTitle(s.title)) && prev.title && !isFallbackSessionTitle(prev.title)) {
+          s.title = prev.title;
+        }
+        if (!s.preview && prev.preview) {
+          s.preview = prev.preview;
+        }
+        if (!s.cwd && prev.cwd) {
+          s.cwd = prev.cwd;
+        }
+        if (curSourceSize === 0 && prev.sourceSize > 0 && !s.sourceSize) {
+          s.sourceSize = prev.sourceSize;
         }
       }
-      uiDb.upsertSessions(annotated, { pruneIds: true });
+      const annotated = annotateSessionsWithProjects(sortedList, projectsRaw);
+      const changedItems = [];
+      const seenIds = new Set();
+      for (const s of annotated) {
+        if (!s?.id) continue;
+        seenIds.add(s.id);
+        const prev = prevFingerprints.get(s.id);
+        const curSourceMtime = Number(s.sourceMtimeMs ?? s.mtimeMs) || 0;
+        const curSourceSize = Number(s.sourceSize ?? s._dshMeta?.size) || 0;
+        const curMtime = Number(s.mtimeMs) || 0;
+        if (
+          !prev ||
+          Math.abs(curSourceMtime - prev.sourceMtimeMs) > 0.5 ||
+          (curSourceSize > 0 && prev.sourceSize > 0 && curSourceSize !== prev.sourceSize) ||
+          (curSourceSize > 0 && prev.sourceSize === 0) ||
+          Math.abs(curMtime - prev.mtimeMs) > 0.5 ||
+          String(s.status || "ready") !== String(prev.status || "ready") ||
+          String(s.title || "") !== String(prev.title || "") ||
+          String(s.preview || "") !== String(prev.preview || "") ||
+          String(s.projectKey || "") !== String(prev.projectKey || "") ||
+          String(s.cwd || "") !== String(prev.cwd || "")
+        ) {
+          changedItems.push(s);
+        }
+      }
+      const removedIds = [];
+      for (const prevId of prevFingerprints.keys()) {
+        if (!seenIds.has(prevId)) removedIds.push(prevId);
+      }
+      let didDbWrite = false;
+      if (changedItems.length > 0) {
+        const written = uiDb.upsertSessions(changedItems, { pruneIds: false });
+        if (written > 0) didDbWrite = true;
+      }
+      if (removedIds.length > 0) {
+        const deleted = uiDb.deleteSessions(removedIds);
+        if (deleted > 0) didDbWrite = true;
+      }
+      const changed = didDbWrite;
+      if (didDbWrite && Date.now() - lastWalMaintenanceAt >= WAL_CHECKPOINT_INTERVAL_MS) {
+        lastWalMaintenanceAt = Date.now();
+        try {
+          uiDb.pruneCache?.();
+          uiDb.checkpoint?.({ mode: "TRUNCATE", onlyIfDirty: true });
+        } catch {}
+      }
       for (let i = 0; i < sortedList.length; i += 1) {
         if (annotated[i]) {
           sortedList[i].projectKey = annotated[i].projectKey;

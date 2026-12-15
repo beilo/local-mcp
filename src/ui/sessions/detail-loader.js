@@ -28,6 +28,7 @@ import {
 
 const JSONL_TAIL_ENGINES = new Set(["antigravity", "codex", "claude"]);
 const MAX_TAIL_ANCHOR_SESSIONS = 200;
+const ACTIVE_SQLITE_WRITE_COALESCE_MS = 15_000;
 
 export function createDetailLoader({
   agentHub,
@@ -41,6 +42,7 @@ export function createDetailLoader({
 }) {
   // Maps sessionId -> Map<tailSeq, { sig, fromEnd }> so paging upward from partial tail resolves exact full seq.
   const tailAnchorStore = new Map();
+  const lastActiveTurnsFlushAt = new Map();
 
   function recordTailAnchors(sessionId, tailItems) {
     if (!sessionId || !Array.isArray(tailItems) || tailItems.length === 0) return;
@@ -186,7 +188,10 @@ export function createDetailLoader({
             Date.parse(task.lastUpdatedAt || "") || mergedLive.mtimeMs,
             liveTimeline.length
           );
-          stepDetailStore.saveSessionSteps(cleanId, liveVer, detailsByStepId);
+          const isStreamingActive = mergedLive.status === "running" || mergedLive.status === "waiting";
+          stepDetailStore.saveSessionSteps(cleanId, liveVer, detailsByStepId, {
+            coalesceMs: isStreamingActive ? ACTIVE_SQLITE_WRITE_COALESCE_MS : 0,
+          });
           if (!includeStepDetails && version && !before && version === liveVer) {
             return { unchanged: true, version: liveVer, id: cleanId, session: null };
           }
@@ -206,13 +211,21 @@ export function createDetailLoader({
 
     // 2. Fast SQLite turn cache check by (source_mtime_ms, source_size)
     const fp = resolveSourceFingerprint(homeDir, engine, sid, existing);
+    const cacheCheckMtime =
+      fp.isSqlite && Number(existing?.sourceMtimeMs) > 0 && existing?.status !== "running" && existing?.status !== "waiting"
+        ? Number(existing.sourceMtimeMs)
+        : fp.mtimeMs;
+    const cacheCheckSize =
+      fp.isSqlite && Number(existing?.sourceMtimeMs) > 0 && existing?.status !== "running" && existing?.status !== "waiting"
+        ? Number(existing.sourceSize || 0)
+        : fp.size;
     if (
       !includeStepDetails &&
       !bypassTurnCache &&
       !forceFullParse &&
       uiDb &&
       existing &&
-      uiDb.hasValidTurns(cleanId, fp.mtimeMs, fp.size, TURNS_PARSER_VERSION)
+      uiDb.hasValidTurns(cleanId, cacheCheckMtime, cacheCheckSize, TURNS_PARSER_VERSION)
     ) {
       const dbRow = uiDb.getSession(cleanId) || existing;
       const mergedStatus = existing.status || dbRow.status;
@@ -339,14 +352,19 @@ export function createDetailLoader({
     const effLimit = Math.max(1, Math.min(200, Number(limit) || DEFAULT_DETAIL_PAGE_LIMIT));
     const timelineForSlim = isPartialTail ? fullTimeline.slice(-effLimit) : fullTimeline;
     const { timeline: slimTimeline, detailsByStepId } = stripTimelineStepPayloads(timelineForSlim);
+    const isStreamingActive = merged.status === "running" || merged.status === "waiting";
     const effMtime = fp.isSqlite
-      ? Math.max(Number(fp.mtimeMs || 0), Number(merged.sourceMtimeMs || merged.mtimeMs || 0))
+      ? (Number(existing?.sourceMtimeMs || merged.sourceMtimeMs) > 0
+          ? Number(existing?.sourceMtimeMs || merged.sourceMtimeMs)
+          : Math.max(Number(fp.mtimeMs || 0), Number(merged.mtimeMs || 0)))
       : Number(merged.sourceMtimeMs || fp.mtimeMs || merged.mtimeMs) || 0;
     const effSize = fp.isSqlite
-      ? Number(fp.size || 0)
+      ? Number(existing?.sourceSize ?? merged.sourceSize ?? 0) || 0
       : Number(merged.sourceSize ?? fp.size) || 0;
     const curVer = buildDetailVersion(merged, timelineForSlim.length, effMtime, effSize);
-    stepDetailStore.saveSessionSteps(cleanId, curVer, detailsByStepId);
+    stepDetailStore.saveSessionSteps(cleanId, curVer, detailsByStepId, {
+      coalesceMs: isStreamingActive ? ACTIVE_SQLITE_WRITE_COALESCE_MS : 0,
+    });
 
     const hintCollab = extractCollabSummaryFromTimeline(slimTimeline);
     if (hintCollab) {
@@ -380,19 +398,32 @@ export function createDetailLoader({
     }
 
     if (uiDb) {
-      const projectsRaw = snapshotStore.getCachedProjects(snap.sortedList);
-      const [annotated] = annotateSessionsWithProjects([merged], projectsRaw);
-      uiDb.saveSessionTurns(cleanId, {
-        sessionObj: annotated || merged,
-        turns: slimTimeline,
-        sourceMtimeMs: effMtime,
-        sourceSize: effSize,
-        parserVer: TURNS_PARSER_VERSION,
-        usage: merged.usage,
-        title: merged.title,
-        preview: merged.preview,
-        status: merged.status,
-      });
+      const nowMs = Date.now();
+      const lastFlushAt = lastActiveTurnsFlushAt.get(cleanId) || 0;
+      const shouldSkipStreamingWrite = isStreamingActive && nowMs - lastFlushAt < ACTIVE_SQLITE_WRITE_COALESCE_MS;
+      let wroteToDb = false;
+      if (!shouldSkipStreamingWrite) {
+        const projectsRaw = snapshotStore.getCachedProjects(snap.sortedList);
+        const [annotated] = annotateSessionsWithProjects([merged], projectsRaw);
+        uiDb.saveSessionTurns(cleanId, {
+          sessionObj: annotated || merged,
+          turns: slimTimeline,
+          sourceMtimeMs: effMtime,
+          sourceSize: effSize,
+          parserVer: TURNS_PARSER_VERSION,
+          usage: merged.usage,
+          title: merged.title,
+          preview: merged.preview,
+          status: merged.status,
+          syncSourceFingerprint: !fp.isSqlite && effMtime > 0,
+        });
+        wroteToDb = true;
+        if (isStreamingActive) {
+          lastActiveTurnsFlushAt.set(cleanId, nowMs);
+        } else {
+          lastActiveTurnsFlushAt.delete(cleanId);
+        }
+      }
       if (!includeStepDetails && version && !cursorBefore && version === curVer) {
         return { unchanged: true, version: curVer, id: cleanId, session: null };
       }
@@ -400,9 +431,10 @@ export function createDetailLoader({
         cursorBefore >= TAIL_SEQ_BASE
           ? resolveBeforeSeqFromTailAnchor(cleanId, cursorBefore, slimTimeline, limit)
           : cursorBefore;
-      const page = includeStepDetails
-        ? sliceTurnsPageInMemory(fullTimeline, { before: resolvedBefore, limit })
-        : uiDb.getSessionTurnsPage(cleanId, { before: resolvedBefore, limit });
+      const page =
+        includeStepDetails || !wroteToDb
+          ? sliceTurnsPageInMemory(includeStepDetails ? fullTimeline : slimTimeline, { before: resolvedBefore, limit })
+          : uiDb.getSessionTurnsPage(cleanId, { before: resolvedBefore, limit });
       return {
         unchanged: false,
         session: {

@@ -1,42 +1,30 @@
 {
-  "version": "0.2.10",
-  "releasedAt": "2026-12-13",
+  "version": "0.2.11",
+  "releasedAt": "2026-12-15",
   "releasePage": "https://github.com/ssesweb/local-mcp/releases/latest",
   "notes": [
-    "Windows 升级拉起修复与双端静默进程树治理：修复 Windows PowerShell 5.1 二维数组解包导致热更新/全量升级无法自动重拉起新实例的问题（#18），并彻底解决静默命令弹窗与前后台边界问题，实现双端临时子进程树与脱管孙进程回收（#17）",
-    "WebSocket 单连接多路复用与克制型网络状态 UI：重构 /api/ui/ws 原生 WebSocket 长连接多路复用（含无断连持久 SSE 兜底），剥离业务请求测速与 4.5s 防抖静默重连，收敛移动端更多菜单网络诊断层级并修复冷启动延迟失真与 320px/390px 窄屏截断",
-    "移动端乐观秒开、分层返回栈与三栏手势导航：新增 0ms 乐观详情切换、骨架屏、Vite 8 构建分包与窗口化列表增量渲染，补齐手机/平板安卓返回键四层逐级收起（菜单→弹窗→侧栏→列表）、左中右三栏跟手滑动与顶部一键返回当前会话条",
-    "桌面端通道分页对齐、CF 前缀行与顶部居中提醒：通道货架锁定 544px 3 列整页步进分页并消除单页假翻页箭头，整合 CF 固定域名输入框与随机/切换图标按钮，并将桌面端 Toast 统一至顶部居中悬浮队列（最小化时退回系统通知）",
-    "全桌面智能体生态全景扫描与多引擎强兼容：新增宿主内嵌引擎识别（MiniMax Design 内置 OpenCode 等），原生接入阿里 Accio/Qoder/CoPaw、Factory Droid（含 MSIX）、Hermes Agent、OpenClaw/Moltbot/Clawdbot、MoonClaw 及类 Claw 衍生壳（AutoClaw、QClaw、LobsterAI、EasyClaw、MaxClaw、KimiClaw、ArkClaw、XClaw 启发式扫描），支持只读会话聚合、CUA 适配、Skills 自动同步与冷启提速"
+    "根治长期常驻运行后台高频磁盘写入与 WAL 暴涨问题（#26）：修复 15 秒会话轮询时全量无差别 UPSERT 与 FTS5 三元组索引重复重建导致的百 GB 级写盘放大，在 ui-db.js、step-details.js、detail-loader.js、snapshot-store.js 与桌面设置/前端存储写入层全面落地内容指纹短路、按需差量更新及流式节流合并",
+    "SQLite WAL 容量治理与空闲零写入：设置 8 MiB WAL 自动截断上限并清理过期 step_details，大幅降低长期后台常驻对 SSD 寿命与笔记本续航的负担"
   ],
   "notesI18n": {
     "zh": [
-      "Windows 升级拉起修复与双端静默进程树治理：修复 Windows PowerShell 5.1 二维数组解包导致热更新/全量升级无法自动重拉起新实例的问题（#18），并彻底解决静默命令弹窗与前后台边界问题，实现双端临时子进程树与脱管孙进程回收（#17）",
-      "WebSocket 单连接多路复用与克制型网络状态 UI：重构 /api/ui/ws 原生 WebSocket 长连接多路复用（含无断连持久 SSE 兜底），剥离业务请求测速与 4.5s 防抖静默重连，收敛移动端更多菜单网络诊断层级并修复冷启动延迟失真与 320px/390px 窄屏截断",
-      "移动端乐观秒开、分层返回栈与三栏手势导航：新增 0ms 乐观详情切换、骨架屏、Vite 8 构建分包与窗口化列表增量渲染，补齐手机/平板安卓返回键四层逐级收起（菜单→弹窗→侧栏→列表）、左中右三栏跟手滑动与顶部一键返回当前会话条",
-      "桌面端通道分页对齐、CF 前缀行与顶部居中提醒：通道货架锁定 544px 3 列整页步进分页并消除单页假翻页箭头，整合 CF 固定域名输入框与随机/切换图标按钮，并将桌面端 Toast 统一至顶部居中悬浮队列（最小化时退回系统通知）",
-      "全桌面智能体生态全景扫描与多引擎强兼容：新增宿主内嵌引擎识别（MiniMax Design 内置 OpenCode 等），原生接入阿里 Accio/Qoder/CoPaw、Factory Droid（含 MSIX）、Hermes Agent、OpenClaw/Moltbot/Clawdbot、MoonClaw 及类 Claw 衍生壳（AutoClaw、QClaw、LobsterAI、EasyClaw、MaxClaw、KimiClaw、ArkClaw、XClaw 启发式扫描），支持只读会话聚合、CUA 适配、Skills 自动同步与冷启提速"
+      "根治长期常驻运行后台高频磁盘写入与 WAL 暴涨问题（#26）：修复 15 秒会话轮询时全量无差别 UPSERT 与 FTS5 三元组索引重复重建导致的百 GB 级写盘放大，在 ui-db.js、step-details.js、detail-loader.js、snapshot-store.js 与桌面设置/前端存储写入层全面落地内容指纹短路、按需差量更新及流式节流合并",
+      "SQLite WAL 容量治理与空闲零写入：设置 8 MiB WAL 自动截断上限并清理过期 step_details，大幅降低长期后台常驻对 SSD 寿命与笔记本续航的负担"
     ],
     "en": [
-      "Windows PS 5.1 Relaunch Fix & Cross-Platform Silent Process Lifecycle (#18, #17): fixed Windows PowerShell 5.1 jagged-array argument unpacking so MSI/portable updates reliably relaunch new instances with --profile preservation (#18), eliminated silent command window popups, and enforced descendant/detached process-tree reaping across Windows, macOS, and Linux (#17)",
-      "Native WebSocket Multiplexing, Seamless SSE Fallback & Calm Network UI: added zero-dependency /api/ui/ws single-connection multiplexing with persistent SSE fallback, decoupled pure-link ping/pong RTT checks with 4.5s silent reconnect debounce, and toned down the mobile More menu diagnostics with cold-start RTT calibration and zero truncation on 320px-390px viewports",
-      "Mobile Optimistic Instant Open, Layered Back Stack & 3-Pane Swipe Navigation: delivered 0ms optimistic session switching, skeleton screens, Vite 8 Rolldown web bundles, windowed list rendering, 4-layer Android back-key dismissal (menus -> modals -> drawers -> list), 3-pane swipe gestures, and a return-to-active-session bar",
-      "Desktop Paginated Provider Shelf, CF Prefix Row & Top-Center Toasts: locked the provider shelf to 544px 3-column whole-page pagination without dummy arrows, unified the 32px Cloudflare domain prefix combo input, and aligned desktop in-app notifications with a top-center toast stack (system fallback when minimized)",
-      "Host Embedded Runtimes & Panoramic Desktop Agent Ecosystem Discovery: added host-bundled runtime detection (MiniMax Design OpenCode, etc.) plus native support for Alibaba Accio/Qoder/CoPaw, Factory Droid (MSIX), Hermes Agent, OpenClaw/Moltbot/Clawdbot, MoonClaw, and Claw-family shells (AutoClaw, QClaw, LobsterAI, EasyClaw, MaxClaw, KimiClaw, ArkClaw, and heuristic *claw*/XClaw scanning) with read-only session parsing, CUA fallback, Skills auto-sync, and faster cold-start probing"
+      "Eliminate background high-frequency disk writes and WAL bloat (#26): fixed the 15s session sync loop that unconditionally re-upserted all cached sessions and rebuilt FTS5 trigram indexes; added row/turn/step content-fingerprint short-circuits, diff-only updates, streaming write coalescing, and atomic config/storage dedup across ui-db.js, step-details.js, detail-loader.js, snapshot-store.js, and desktop/web persistence",
+      "SQLite WAL size governance and near-zero idle writes: configured an 8 MiB WAL size limit with dirty-only TRUNCATE checkpoints and stale step_details pruning to protect SSD endurance and battery life during long-running sessions"
     ],
     "ja": [
-      "Windows PS 5.1 自動再起動修正＆両端サイレントプロセス木回収（#18・#17）：Windows PowerShell 5.1 の配列展開不具合による更新後再起動失敗を修正し（#18）、サイレントコマンドのポップアップ抑止・前後台境界制御および Windows/macOS/Linux の子孫/孤立プロセス回収を実装（#17）",
-      "ネイティブ WebSocket 多重化・SSE 継続フォールバック＆控えめ通信状態 UI：/api/ui/ws 単一接続多重化と再接続不要の SSE フォールバックを構築し、4.5秒デバウンス無音再接続・純粋リンク RTT 計測へ分離、モバイル詳細メニューの診断 UI を整理しコールドスタート歪みと 320px/390px 文字切れを解消",
-      "モバイル 0ms 楽観表示・階層バックスタック＆3ペインスワイプ操作：0ms 楽観切替・スケルトン・Vite 8 バンドル分割・増分リスト描画を導入し、Android 戻るキーの4段階階層解除（メニュー→モーダル→ドロワー→一覧）と3ペイン連動スワイプおよび進行中セッション復帰バーを実装",
-      "デスクトップ2段チャネル改ページ・CF 固定ドメイン行＆上部中央トースト：チャネル一覧を 544px 3列の完全改ページへ統一し不要な矢印を除去、CF プレフィックス入力行を一体化し、デスクトップ通知を上部中央トーストへ統一（最小化時は OS 通知へ切替）",
-      "ホスト内蔵ランタイム＆デスクトップAIエコシステム自動検出：ホスト内蔵 CLI（MiniMax Design OpenCode 等）に加え、Alibaba Accio/Qoder/CoPaw、Factory Droid（MSIX対応）、Hermes Agent、OpenClaw/Moltbot/Clawdbot、MoonClaw、各種 Claw 派生シェル（AutoClaw/QClaw/LobsterAI/EasyClaw/MaxClaw/KimiClaw/ArkClaw・XClaw ヒューリスティック検出）にネイティブ対応し、読取専用セッション集約・CUA 連携・Skills 自動同期と起動高速化を実現"
+      "長期常駐時のバックグラウンド高頻度ディスク書き込みと WAL 肥大化を根本解消（#26）：15秒ごとのセッション同期で全件無差別 UPSERT および FTS5 トライグラム索引再構築が繰り返されていた問題を修正し、ui-db.js・step-details.js・detail-loader.js・snapshot-store.js と設定/ストレージ保存層にコンテンツ指紋ショートサーキット・差分更新・ストリーミング書き込み統合を導入",
+      "SQLite WAL 容量制御とアイドル時ゼロ書き込み：8 MiB の WAL サイズ上限と変更時のみの TRUNCATE チェックポイントおよび古い step_details の整理を実装し、常駐時の SSD 負荷とバッテリー消費を大幅に低減"
     ]
   },
   "downloads": {
-    "winSetup": "https://github.com/ssesweb/local-mcp/releases/download/v0.2.10/LocalMCP-0.2.10-win-x64.msi",
-    "winPortable": "https://github.com/ssesweb/local-mcp/releases/download/v0.2.10/LocalMCP-0.2.10-win-x64-portable.zip",
-    "macZip": "https://github.com/ssesweb/local-mcp/releases/download/v0.2.10/LocalMCP-0.2.10-mac-arm64.zip",
-    "macDmg": "https://github.com/ssesweb/local-mcp/releases/download/v0.2.10/LocalMCP-0.2.10-mac-arm64.dmg",
-    "checksums": "https://github.com/ssesweb/local-mcp/releases/download/v0.2.10/SHA256SUMS.txt"
+    "winSetup": "https://github.com/ssesweb/local-mcp/releases/download/v0.2.11/LocalMCP-0.2.11-win-x64.msi",
+    "winPortable": "https://github.com/ssesweb/local-mcp/releases/download/v0.2.11/LocalMCP-0.2.11-win-x64-portable.zip",
+    "macZip": "https://github.com/ssesweb/local-mcp/releases/download/v0.2.11/LocalMCP-0.2.11-mac-arm64.zip",
+    "macDmg": "https://github.com/ssesweb/local-mcp/releases/download/v0.2.11/LocalMCP-0.2.11-mac-arm64.dmg",
+    "checksums": "https://github.com/ssesweb/local-mcp/releases/download/v0.2.11/SHA256SUMS.txt"
   }
 }

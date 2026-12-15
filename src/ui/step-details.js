@@ -221,6 +221,8 @@ export function stripTimelineStepPayloads(timeline) {
  */
 export function createStepDetailStore({ dbPath = "", maxMemorySessions = 160 } = {}) {
   const memCache = new Map(); // sessionId -> { version, steps: Map<stepId, object> }
+  const persistedStateBySession = new Map(); // sessionId -> { version, stepJsonById: Map<stepId, string>, lastSavedAt: number }
+  const pendingCoalescedWrites = new Map(); // sessionId -> { timer, version, steps }
   let inMemoryDb = null; // Kept only if dbPath === ":memory:"
   let schemaReady = false;
   let closed = false;
@@ -258,7 +260,9 @@ export function createStepDetailStore({ dbPath = "", maxMemorySessions = 160 } =
       db.exec("PRAGMA busy_timeout = 3000;");
       if (!schemaReady) {
         db.exec(`
+          PRAGMA journal_mode = WAL;
           PRAGMA synchronous = NORMAL;
+          PRAGMA journal_size_limit = 8388608;
           CREATE TABLE IF NOT EXISTS step_details (
             session_id TEXT NOT NULL,
             step_id TEXT NOT NULL,
@@ -294,7 +298,99 @@ export function createStepDetailStore({ dbPath = "", maxMemorySessions = 160 } =
     }
   }
 
-  function saveSessionSteps(sessionId, version, detailsByStepId) {
+  function flushSessionStepsToDb(sessionId, verStr, stepsMap) {
+    if (closed || !dbPath || !sessionId || !(stepsMap instanceof Map) || stepsMap.size === 0) return false;
+    const nextJsonById = new Map();
+    for (const [sid, detail] of stepsMap.entries()) {
+      nextJsonById.set(sid, JSON.stringify(detail));
+    }
+
+    const prevPersisted = persistedStateBySession.get(sessionId);
+    if (prevPersisted) {
+      let sameAll = prevPersisted.stepJsonById.size === nextJsonById.size;
+      if (sameAll) {
+        for (const [sid, json] of nextJsonById.entries()) {
+          if (prevPersisted.stepJsonById.get(sid) !== json) {
+            sameAll = false;
+            break;
+          }
+        }
+      }
+      if (sameAll) {
+        prevPersisted.version = verStr;
+        return false;
+      }
+    }
+
+    let wrote = false;
+    withDb((sqlDb) => {
+      let baseline = prevPersisted?.stepJsonById || null;
+      if (!baseline) {
+        const existingRows = sqlDb
+          .prepare("SELECT step_id, version, detail_json FROM step_details WHERE session_id = ?")
+          .all(sessionId);
+        if (existingRows.length > 0) {
+          baseline = new Map();
+          for (const r of existingRows) {
+            baseline.set(String(r.step_id), String(r.detail_json || ""));
+          }
+        }
+      }
+
+      const toDelete = [];
+      const toUpsert = [];
+      if (baseline) {
+        for (const oldId of baseline.keys()) {
+          if (!nextJsonById.has(oldId)) toDelete.push(oldId);
+        }
+        for (const [sid, json] of nextJsonById.entries()) {
+          if (baseline.get(sid) !== json) toUpsert.push([sid, json]);
+        }
+      } else {
+        for (const [sid, json] of nextJsonById.entries()) {
+          toUpsert.push([sid, json]);
+        }
+      }
+
+      if (toDelete.length === 0 && toUpsert.length === 0) {
+        persistedStateBySession.set(sessionId, {
+          version: verStr,
+          stepJsonById: nextJsonById,
+          lastSavedAt: Date.now(),
+        });
+        return;
+      }
+
+      const now = Date.now();
+      const stmtDelOne = sqlDb.prepare("DELETE FROM step_details WHERE session_id = ? AND step_id = ?");
+      const stmtIns = sqlDb.prepare(
+        "INSERT OR REPLACE INTO step_details (session_id, step_id, version, detail_json, updated_at) VALUES (?, ?, ?, ?, ?)"
+      );
+      sqlDb.exec("BEGIN IMMEDIATE");
+      try {
+        for (const sid of toDelete) {
+          stmtDelOne.run(sessionId, sid);
+        }
+        for (const [sid, json] of toUpsert) {
+          stmtIns.run(sessionId, sid, verStr, json, now);
+        }
+        sqlDb.exec("COMMIT");
+        wrote = true;
+        persistedStateBySession.set(sessionId, {
+          version: verStr,
+          stepJsonById: nextJsonById,
+          lastSavedAt: now,
+        });
+      } catch {
+        try {
+          sqlDb.exec("ROLLBACK");
+        } catch {}
+      }
+    });
+    return wrote;
+  }
+
+  function saveSessionSteps(sessionId, version, detailsByStepId, { coalesceMs = 0 } = {}) {
     if (closed || !sessionId || !(detailsByStepId instanceof Map)) return;
     const verStr = String(version || "");
     const existing = memCache.get(sessionId);
@@ -307,29 +403,34 @@ export function createStepDetailStore({ dbPath = "", maxMemorySessions = 160 } =
     touchMemoryEntry(sessionId, { version: verStr, steps: cloned });
 
     if (!dbPath || cloned.size === 0) return;
-    withDb((sqlDb) => {
-      if (verStr) {
-        const row = sqlDb.prepare("SELECT version FROM step_details WHERE session_id = ? LIMIT 1").get(sessionId);
-        if (row && row.version === verStr) return;
+
+    const pending = pendingCoalescedWrites.get(sessionId);
+    const prevSavedAt = persistedStateBySession.get(sessionId)?.lastSavedAt || 0;
+    const now = Date.now();
+    if (coalesceMs > 0 && now - prevSavedAt < coalesceMs) {
+      if (pending) {
+        pending.version = verStr;
+        pending.steps = cloned;
+        return;
       }
-      const now = Date.now();
-      const stmtDel = sqlDb.prepare("DELETE FROM step_details WHERE session_id = ?");
-      const stmtIns = sqlDb.prepare(
-        "INSERT OR REPLACE INTO step_details (session_id, step_id, version, detail_json, updated_at) VALUES (?, ?, ?, ?, ?)"
-      );
-      sqlDb.exec("BEGIN IMMEDIATE");
-      try {
-        stmtDel.run(sessionId);
-        for (const [sid, detail] of cloned.entries()) {
-          stmtIns.run(sessionId, sid, verStr, JSON.stringify(detail), now);
+      const waitMs = Math.max(250, coalesceMs - (now - prevSavedAt));
+      const timer = setTimeout(() => {
+        const entry = pendingCoalescedWrites.get(sessionId);
+        pendingCoalescedWrites.delete(sessionId);
+        if (entry && !closed) {
+          flushSessionStepsToDb(sessionId, entry.version, entry.steps);
         }
-        sqlDb.exec("COMMIT");
-      } catch {
-        try {
-          sqlDb.exec("ROLLBACK");
-        } catch {}
-      }
-    });
+      }, waitMs);
+      timer.unref?.();
+      pendingCoalescedWrites.set(sessionId, { timer, version: verStr, steps: cloned });
+      return;
+    }
+
+    if (pending) {
+      clearTimeout(pending.timer);
+      pendingCoalescedWrites.delete(sessionId);
+    }
+    flushSessionStepsToDb(sessionId, verStr, cloned);
   }
 
   function getStepDetail(sessionId, stepId, expectedVersion = "") {
@@ -386,6 +487,12 @@ export function createStepDetailStore({ dbPath = "", maxMemorySessions = 160 } =
   function clearSession(sessionId) {
     if (!sessionId) return;
     memCache.delete(sessionId);
+    persistedStateBySession.delete(sessionId);
+    const pending = pendingCoalescedWrites.get(sessionId);
+    if (pending) {
+      clearTimeout(pending.timer);
+      pendingCoalescedWrites.delete(sessionId);
+    }
     if (dbPath) {
       withDb((sqlDb) => {
         sqlDb.prepare("DELETE FROM step_details WHERE session_id = ?").run(sessionId);
@@ -395,8 +502,16 @@ export function createStepDetailStore({ dbPath = "", maxMemorySessions = 160 } =
 
   function close() {
     if (closed) return;
+    for (const [sessionId, pending] of pendingCoalescedWrites.entries()) {
+      clearTimeout(pending.timer);
+      try {
+        flushSessionStepsToDb(sessionId, pending.version, pending.steps);
+      } catch {}
+    }
+    pendingCoalescedWrites.clear();
     closed = true;
     memCache.clear();
+    persistedStateBySession.clear();
     if (inMemoryDb) {
       try {
         inMemoryDb.close();
