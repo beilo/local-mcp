@@ -1,0 +1,151 @@
+{
+  "rev": "20261219v3",
+  "updatedAt": "2026-12-19T07:06:31.755549Z",
+  "totalBytes": 15792866,
+  "files": {
+    "connect-zh.webp": {
+      "bytes": 377034,
+      "sha256": "291eb0d321c2f03c"
+    },
+    "connect-zh-hant.webp": {
+      "bytes": 379154,
+      "sha256": "8019448041ec2503"
+    },
+    "connect-en.webp": {
+      "bytes": 376984,
+      "sha256": "4c86325f97f30e24"
+    },
+    "connect-ja.webp": {
+      "bytes": 390742,
+      "sha256": "74a7d2c96d560485"
+    },
+    "connect-es.webp": {
+      "bytes": 366558,
+      "sha256": "3c50e1434679d5f9"
+    },
+    "connect-ko.webp": {
+      "bytes": 358194,
+      "sha256": "1f3034433149a082"
+    },
+    "connect-fr.webp": {
+      "bytes": 360952,
+      "sha256": "334cff88ff5cb797"
+    },
+    "connect-de.webp": {
+      "bytes": 365636,
+      "sha256": "65714beb11809a83"
+    },
+    "connect-pt.webp": {
+      "bytes": 363854,
+      "sha256": "fbdb87f2352fd65d"
+    },
+    "domain-zh.webp": {
+      "bytes": 481486,
+      "sha256": "6b6e7c0927fe82a8"
+    },
+    "domain-zh-hant.webp": {
+      "bytes": 485648,
+      "sha256": "39d1e81b34c420af"
+    },
+    "domain-en.webp": {
+      "bytes": 454866,
+      "sha256": "f6e66fbbe5dbd625"
+    },
+    "domain-ja.webp": {
+      "bytes": 488058,
+      "sha256": "4631a0fe4b35881c"
+    },
+    "domain-es.webp": {
+      "bytes": 436898,
+      "sha256": "7bfba6106a10ed55"
+    },
+    "domain-ko.webp": {
+      "bytes": 427906,
+      "sha256": "772a6b56311660b2"
+    },
+    "domain-fr.webp": {
+      "bytes": 446678,
+      "sha256": "ae0443010fa922da"
+    },
+    "domain-de.webp": {
+      "bytes": 450410,
+      "sha256": "422d44d37c6a9557"
+    },
+    "domain-pt.webp": {
+      "bytes": 441870,
+      "sha256": "5f0640d5fa9232c7"
+    },
+    "mobile-zh.webp": {
+      "bytes": 550324,
+      "sha256": "44b8403df8e0abe9"
+    },
+    "mobile-zh-hant.webp": {
+      "bytes": 535318,
+      "sha256": "a75220b8e6ad87b5"
+    },
+    "mobile-en.webp": {
+      "bytes": 544614,
+      "sha256": "259c0db73ae91632"
+    },
+    "mobile-ja.webp": {
+      "bytes": 510846,
+      "sha256": "4974e0316181cfa1"
+    },
+    "mobile-es.webp": {
+      "bytes": 534842,
+      "sha256": "dea32869d929be00"
+    },
+    "mobile-ko.webp": {
+      "bytes": 526552,
+      "sha256": "bf29868974b56872"
+    },
+    "mobile-fr.webp": {
+      "bytes": 540006,
+      "sha256": "403de4324872cadb"
+    },
+    "mobile-de.webp": {
+      "bytes": 509698,
+      "sha256": "0fa1ef37de90a563"
+    },
+    "mobile-pt.webp": {
+      "bytes": 496482,
+      "sha256": "7ee4ba5438e8df8e"
+    },
+    "context-zh.webp": {
+      "bytes": 409466,
+      "sha256": "2a2ad0813617a23e"
+    },
+    "context-zh-hant.webp": {
+      "bytes": 413956,
+      "sha256": "8613a2f8c0b59f8a"
+    },
+    "context-en.webp": {
+      "bytes": 404732,
+      "sha256": "c07c38acab40720e"
+    },
+    "context-ja.webp": {
+      "bytes": 415124,
+      "sha256": "1952ff927a529e2a"
+    },
+    "context-es.webp": {
+      "bytes": 396876,
+      "sha256": "aafc647d00c69426"
+    },
+    "context-ko.webp": {
+      "bytes": 383366,
+      "sha256": "d9f3876a221e1479"
+    },
+    "context-fr.webp": {
+      "bytes": 385474,
+      "sha256": "84eaf459e2468ff5"
+    },
+    "context-de.webp": {
+      "bytes": 390902,
+      "sha256": "3d1588a88fd96f0e"
+    },
+    "context-pt.webp": {
+      "bytes": 391360,
+      "sha256": "2a063a11908b64f0"
+    }
+  }
+}
