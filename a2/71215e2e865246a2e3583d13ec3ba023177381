@@ -1,0 +1,27 @@
+scripts/tests/ui-desktop-governance.test.js
+  s_f03a4be49570c5::t_d827b9ca6036c2 3503-3528,3530,3532-3534,3536-3537,3543-3547,3549
+  s_f03a4be49570c5::t_f3f22886b01d4f 3529,3531,3535
+  s_f03a4be49570c5::t_d313e7888aabfe 3538-3542,3548
+src/core/config.js
+  s_f03a4be49570c5::t_60a3ee5131c6a6 370-374,506,558
+docs/env.example
+  s_f03a4be49570c5::t_4c7ae38b42de4b 1-5
+src/tools/registry.js
+  s_f03a4be49570c5::t_4be044b5426977 50-58,207-210,219,228-229,233,236
+---
+{
+  "schema_version": "authorship/3.0.0",
+  "git_ai_version": "1.7.8",
+  "base_commit_sha": "a271215e2e865246a2e3583d13ec3ba023177381",
+  "prompts": {},
+  "sessions": {
+    "s_f03a4be49570c5": {
+      "agent_id": {
+        "tool": "pi",
+        "id": "01a29850-e8d9-7094-9cc0-1017156b63ee",
+        "model": "claude-sonnet-5"
+      },
+      "human_author": "leipeng <leipeng950504@gmail.com>"
+    }
+  }
+}
